@@ -1,0 +1,270 @@
+---
+title: "FinalProject"
+output: html_document
+date: "2024-04-24"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+```{r}
+library(sf)
+library(ggplot2)
+library(readr)
+library(rgdal)
+library(raster)
+library(bfast)
+library(devtools)
+library(bfastSpatial)
+library(dplyr)
+library(lubridate)
+library(tidyr)
+```
+
+```{r}
+system("curl -sSL https://sdk.cloud.google.com | bash")
+```
+
+```{r}
+# Set up GEE environment 
+
+library(reticulate)
+pythonName="/bin/python"
+if(Sys.info()["sysname"] == "Windows"){pythonName="/python.exe"}
+pythonPath <-paste(miniconda_path(), pythonName, sep="")
+use_python(pythonPath)
+Sys.setenv("RETICULATE_PYTHON" = pythonPath)
+Sys.setenv("EARTHENGINE_PYTHON" = pythonPath)
+
+HOME <- Sys.getenv("HOME")
+Sys.setenv("EARTHENGINE_GCLOUD" = sprintf("%s/google-cloud-sdk/bin/", HOME))
+
+library(remotes)
+library(rgee)
+
+
+ee$Authenticate(auth_mode='notebook')
+
+ee$Initialize(project='ee-kaid1716')  
+
+ee$String('Hello from the Earth Engine servers!')$getInfo()
+```
+
+
+```{r}
+# Load lobster zones 
+
+lobster_zones <- st_read("C:/Users/kathe/Downloads/MaineDMR_Lobster_Management_-_Lobster_Zones_Polygon.geojson")
+#str(lobster_zones)
+
+maine_boundary <- st_read("C:/Users/kathe/Downloads/Maine_State_Boundary_Line_Feature.geojson")
+
+```
+
+
+```{r}
+# Display lobster zones and Maine boundary
+
+ggplot() +
+  geom_sf(data = lobster_zones) +
+  geom_sf(data = maine_boundary)+
+  theme_minimal()
+
+```
+
+
+```{r}
+# Load lobster landings data 
+
+lobster_data <- read_csv("C:/Users/kathe/Downloads/lobster_landings.csv")
+#str(lobster_data)
+
+lobster_data
+```
+```{r}
+# Calculate the average pounds of each decade
+
+lobster_data$Year <- as.numeric(lobster_data$Year)
+
+decade_1 <- "2004-2013"
+decade_2 <- "2014-2023"
+
+lobster_data <- lobster_data %>%
+  mutate(decade = cut(Year, breaks = c(2003, 2013, 2023), labels = c(decade_1, decade_2), include.lowest = TRUE))
+
+decade_avg <- lobster_data %>%
+  group_by(decade, Zone) %>%
+  summarise(mean_Pounds = mean(Pounds, na.rm = TRUE))
+
+print(decade_avg)
+
+```
+
+
+```{r}
+decade_avg$Zone
+lobster_zones$zoneid
+```
+
+```{r}
+# Map lobster landings per zone (all time)
+
+decade_avg$Zone <- as.character(decade_avg$Zone)
+lobster_zones$zoneid <- as.character(lobster_zones$zoneid)
+
+decade_avg$Pounds <- as.numeric(gsub(",", "", decade_avg$mean_Pounds))
+
+joined_data <- merge(lobster_zones, decade_avg, by.x = "zoneid", by.y = "Zone", all.x = TRUE)
+
+ggplot() +
+  geom_sf(data = joined_data, aes(fill = mean_Pounds), ) +
+  geom_sf(data = maine_boundary)+
+  scale_fill_viridis_c() +
+  geom_sf_text(data = joined_data, aes(label = zoneid), size = 3,  check_overlap = FALSE, nudge_y = -0.07) +
+  ggtitle("Average Pounds of Lobsters Caught Per Zone (2004 - 2023)", )
+
+```
+
+
+```{r}
+# Map lobster landings in past 2 previous decades
+
+decade_1 <- joined_data %>%
+  filter(decade == "2004-2013")
+
+decade_2 <- joined_data %>%
+  filter(decade == "2014-2023")
+ 
+plot1 <- ggplot() +
+  geom_sf(data = decade_1, aes(fill = mean_Pounds)) +
+  scale_fill_viridis_c() +  
+  geom_sf_text(data = decade_1, aes(label = zoneid), size = 2, check_overlap = FALSE, nudge_y = -0.05)+
+  ggtitle("Lobster Landings (2004 - 2013)")
+
+plot2 <- ggplot() +
+  geom_sf(data = decade_2, aes(fill = mean_Pounds)) +
+  scale_fill_viridis_c() +  
+  geom_sf_text(data = decade_2, aes(label = zoneid), size = 2, check_overlap = FALSE, nudge_y = -0.05) +
+  ggtitle("Lobster Landings (2014 - 2023)")
+
+require(gridExtra)
+grid.arrange(plot1, plot2, ncol=2)
+```
+
+
+```{r}
+# Map the lobster landings difference between decade 1 and 2 
+
+difference <- decade_2
+difference$mean_Pounds <- decade_2$mean_Pounds - decade_1$mean_Pounds
+
+
+ggplot() +
+  geom_sf(data = difference, aes(fill = mean_Pounds)) +
+  scale_fill_viridis_c() +
+  geom_sf_text(data = difference, aes(label = zoneid), size = 4, check_overlap = FALSE) +
+  ggtitle("Lobster Landings Difference (2014 - 2023 vs. 2004 - 2013)")
+
+```
+```{r}
+# Calculate total pounds caught in each decade and the percent change
+
+total_pounds_decade1 <- sum(decade_avg$mean_Pounds[decade_avg$decade == "2004-2013"], na.rm = TRUE)
+total_pounds_decade2 <- sum(decade_avg$mean_Pounds[decade_avg$decade == "2014-2023"], na.rm = TRUE)
+
+
+percentage_change <- ((total_pounds_decade2 - total_pounds_decade1) / total_pounds_decade1) * 100
+
+print(total_pounds_decade1)
+print(total_pounds_decade2)
+print(percentage_change)
+```
+```{r}
+# Calculate percent change of pounds caught per zone between decades
+
+zone_decade_totals <- lobster_data %>%
+  group_by(Zone, decade) %>%
+  summarise(total_Pounds = sum(Pounds, na.rm = TRUE))
+
+percentage_change_by_zone <- zone_decade_totals %>%
+  spread(decade, total_Pounds) %>%
+  mutate(percentage_change = ((`2014-2023` - `2004-2013`) / `2004-2013`) * 100)
+
+print(percentage_change_by_zone)
+
+```
+
+
+```{r}
+# Map the average SST in both decades 
+
+decade1_collection <- ee$ImageCollection('NOAA/CDR/OISST/V2_1')$
+  filterDate(ee$Date('2004-01-01'), ee$Date('2013-12-01'))
+
+decade2_collection <- ee$ImageCollection('NOAA/CDR/OISST/V2_1')$
+  filterDate(ee$Date('2014-01-01'), ee$Date('2023-12-01'))
+
+
+seaSurfaceTemperature1 <- decade1_collection$select('sst')
+
+seaSurfaceTemperature2 <- decade2_collection$select('sst')
+
+maine_coastline <- ee$Geometry$Polygon(
+  list(
+    c(-70.74121, 42.49748), 
+    c(-66.88574, 42.49748),
+    c(-66.88574, 45.17117), 
+    c(-70.74121, 45.17117),
+    c(-70.74121, 42.49748)
+  )
+)
+
+
+mean_image1 <- seaSurfaceTemperature1$mean()
+mean_image2 <- seaSurfaceTemperature2$mean()
+
+
+visParams <- list(
+  min = -200.0,
+  max = 3000.0,
+  palette = c(
+   '000080', '0000FF', '0080FF', '00FFFF', '80FF80', 'FFFF00',
+    'FF8000', 'FF0000', '800000'
+  )
+)
+
+
+Map$centerObject(maine_coastline)
+
+# Add layer to the map
+Map$addLayer(mean_image1, visParams, "Average Sea Surface Temperature (2004 - 2013")
+Map$addLayer(mean_image2, visParams, "Average Sea Surface Temperature (2013 - 2023")
+```
+
+
+```{r}
+# Map the difference in SST between decades
+
+visParams_diff <- list(
+  min = -100, 
+  max = 100,
+  palette = c("blue", "white", "red")
+)
+
+diff_image <- mean_image2$subtract(mean_image1)
+
+Map$centerObject(maine_coastline)
+
+Map$addLayer(diff_image, visParams_diff, "Difference in Sea Surface Temperature (2014 - 2023 vs. 2004 - 2013)")
+
+
+```
+
+
+
+
